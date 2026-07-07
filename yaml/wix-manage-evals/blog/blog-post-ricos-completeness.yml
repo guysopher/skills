@@ -3,7 +3,10 @@ description: Verifies that a blog post body built via the How to Create Blog Pos
 triggerPrompt: |
   Using the Wix REST API, I want to create and immediately publish one blog post on my site: a developer tutorial titled "Getting Started with the Acme Webhooks API". The post should open with a short intro, then a "Plan limits" section comparing the Free and Pro tiers (requests per minute and event retention) in a small table with a highlighted header row, a "Setup" section showing the install command `npm install @acme/webhooks` as a code snippet, a "Send your first webhook" section with the steps as a numbered list, and — separated from the rest by a horizontal divider line — a closing "Next steps" section whose text includes the words "API reference" as a bold hyperlink to https://example.com/docs. Give the exact endpoint and the full request body, including the complete richContent JSON.
 tags: [blog]
-maxTokens: 300000
+# Reads two full docs articles (blog recipe + Ricos recipe) and composes a six-device
+# richContent body — needs more headroom than the flow-focused blog eval (a 300k run
+# came in at ~305k).
+maxTokens: 400000
 assertions:
   - tool: ReadFullDocsArticle
     params:
