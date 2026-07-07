@@ -1,8 +1,31 @@
 ---
 name: "Create and Publish a Social Media Post (with AI generation)"
-description: "End-to-end flow to create a social media post — optionally generating it with AI — and publish or schedule it to a site's connected channel (Instagram, Facebook, LinkedIn, X/Twitter, TikTok, Pinterest, YouTube, Google Business Profile) using the Wix Publisher API. Can generate a full per-channel post from a free-text idea or from the site's own assets (products, blog posts, events, bookings, coupons, categories), generate caption/title suggestions, and edit an existing image with AI. Then confirms the channel is connected, checks premium quota, creates a draft, and publishes now or schedules it. Use for 'create a post', 'generate a post from my product/idea', 'write a caption', 'edit a post image with AI', 'post to Instagram/Facebook/TikTok', or 'schedule a post'."
+description: "End-to-end flow to create a social media post, optionally generating it with AI, and publish or schedule it to a site's connected channel (Instagram, Facebook, LinkedIn, X/Twitter, TikTok, Pinterest, YouTube, Google Business Profile) using the Wix Publisher API. Can generate a full per-channel post from a free-text idea or from the site's own assets (products, blog posts, events, bookings, coupons, categories), generate caption/title suggestions, and edit an existing image with AI. Then confirms the channel is connected, checks premium quota, creates a draft, and publishes now or schedules it. Use for 'create a post', 'generate a post from my product/idea', 'write a caption', 'edit a post image with AI', 'post to Instagram/Facebook/TikTok', or 'schedule a post'."
 ---
 # RECIPE: Create and Publish a Social Media Post (with AI generation)
+
+## THE PROTOCOL (read this first — every rule is mandatory)
+
+Run every post request through these steps, in this order. Skip a question only when the user's own words in this conversation already answered it.
+
+1. **Connection first.** Confirm the target channel is connected (STEP 1). If it isn't, offer the connect flow (STEP 1.5) before anything else.
+2. **Plan second.** Check `PUBLISH_POST` / `SCHEDULE_POST` (STEP 2). If `SCHEDULE_POST` is disabled, never present scheduling as an option. AI generation is **never** plan-gated; never tell the user it is.
+3. **Ask: own or generated?** "Do you already have the post text (and image), or should I generate it?" Wait for the answer.
+4. **If generating, ask: idea or asset?** "From an idea, or built around one of your site's assets (a product, blog post, event, booking, or coupon)?" Offer the asset option explicitly, every time. Wait for the answer.
+5. **The subject is a hard gate.** Before any generation call you need, in the user's own words, what the post is about: an idea or a chosen asset. A reply that answers only part of a question (an account pick, a bare "you generate it") does **not** supply the subject. Never derive a topic from the site's profile or content on your own. Ask again and wait.
+6. **Route exactly one way:**
+   - User has their own text → use it **verbatim**; skip generation (go to STEP 5).
+   - Idea → `generate-post-data` with `userInput` (STEP 3a; returns caption **and** image).
+   - Asset → resolve the asset id, then `generate-post-data` with `siteAssets` (STEP 3a).
+   - User explicitly wants **only** a caption → `generate-text` (STEP 3b).
+   - User wants an **existing image edited** → `generate-image` (STEP 3c; requires a source image URL).
+
+   Any request to generate an image for the post means `generate-post-data`. `generate-image` cannot create an image from text alone (it returns 400 without a source image); no endpoint can.
+7. **Present the tool's output** to the user: the caption **and** the image (rendered inline, or its URL). Never hand-write the caption or claim generated content you didn't get from the API. Get explicit approval on the final content before publishing (STEP 6).
+
+The rest of this recipe is the reference for executing each step.
+
+---
 
 This recipe creates a post — called an **item** — and publishes it to one of a site's connected social channels, or schedules it for a future date. You can generate the post content with AI (STEP 3) or bring your own. Each item targets a single channel, and its `type` and content must match a combination the channel supports.
 
@@ -11,9 +34,9 @@ Base URL for all endpoints: `https://www.wixapis.com/social-publisher/v1`.
 **Prerequisites:**
 - The target channel must be connected by the site owner (verified in STEP 1; connect it in STEP 1.5 if not).
 - Post media must be a **Wix Media Manager URL** (`static.wixstatic.com`); see **Media handling** in STEP 4. Images edited in STEP 3c are already hosted there.
-- AI generation (STEP 3) is optional. Skip it if the user supplies their own caption and media.
+- AI generation (STEP 3) is available on every site — it is **not** plan-gated. Offer it by default; skip it only if the user brings their own caption and media.
 
-**Flow:** STEP 1 confirm the channel is connected (connect if needed) → STEP 2 check premium features → STEP 3 generate content (optional) → STEP 4 pick channel/type → STEP 5 create the draft → STEP 6 publish or schedule. Checking connection and premium first avoids generating content for a channel that can't receive it or an action the plan doesn't allow.
+**Flow:** STEP 1 confirm the channel is connected (connect if needed) → STEP 2 check premium features → STEP 3 generate content (offer this proactively) → STEP 4 pick channel/type → STEP 5 create the draft → STEP 6 publish or schedule. Checking connection and premium first avoids generating content for a channel that can't receive it or an action the plan doesn't allow.
 
 **Not covered here:** editing or analyzing already-published posts, post analytics/insights, or connecting a channel as a standalone goal (connection is handled here only as a precondition for publishing).
 
@@ -47,6 +70,9 @@ Determine the target channel from the request (`INSTAGRAM`, `FACEBOOK`, `YOUTUBE
   - TikTok → `{ "tiktok": { "defaultAccountId": "<id>" } }`
   - LinkedIn → `{ "linkedin": { "defaultChannelId": "<id>" } }`
 - **`accounts` is empty** → the channel isn't connected — offer to connect it (STEP 1.5). If `long-lived-token-status` is already `VALID` but this still returns empty (or `NO_PAGES_FOR_USER`), the token was created but no Facebook Page with a linked Instagram **Business/Creator** account was granted during authorization — treat it as "not connected" and re-run STEP 1.5, telling the user to grant the Page.
+- **A `400 USER_NOT_EXIST_FOR_CHANNEL` error** (instead of an empty list) → same meaning: **this channel** has no connected user. Treat it exactly like "not connected" and offer STEP 1.5.
+
+**This call is per-channel** — an empty list or a `USER_NOT_EXIST_FOR_CHANNEL` error tells you only about the channel you queried, nothing about others. Scope statements to that channel ("Pinterest isn't connected yet"); never say "no accounts connected on this site" from a single-channel check.
 
 Note the extra IDs some channels need in STEP 5: Facebook `facebook.page.id`, Pinterest `pinterest.board.id`, Google Business Profile `gbp.location.id`.
 
@@ -59,6 +85,8 @@ Ask the user if they'd like to connect the channel now. If yes, run the OAuth co
    ```json
    { "connectUrl": "https://www.instagram.com/oauth/authorize?client_id=...&redirect_uri=...&state=..." }
    ```
+
+   A `428 INELIGIBLE_FOR_FEATURE` here means the site has hit its plan's cap on **how many** channels it can connect (free plans allow one), not that this channel is blocked. Since the cap is full, another channel is already connected — offer only two options: **upgrade the plan**, or **post to the already-connected channel** (find it via `List Accounts` on the other channels, or ask). Don't suggest connecting a different new channel (same cap, same 428) or disconnecting the existing one.
 
 2. **Surface `connectUrl` to the user** and ask them to open it and authorize the channel. The channel's OAuth redirect completes the connection server-side.
 
@@ -78,16 +106,15 @@ If the user declines to connect, stop: the post can't be published to an unconne
 
 ## STEP 2: Check premium features
 
-One call tells you what the site's plan allows — whether you can generate with AI and whether you can publish or schedule — so you fail fast before generating or creating anything.
+One call tells you what the site's plan allows — whether you can publish or schedule — so you fail fast before creating anything. (AI generation is **not** gated by this call — see STEP 3 — so there's no need to check for it here.)
 
-**API Endpoint:** `GET https://www.wixapis.com/social-publisher/v1/features?featureTypes=AI_TOOLS&featureTypes=PUBLISH_POST&featureTypes=SCHEDULE_POST`
+**API Endpoint:** `GET https://www.wixapis.com/social-publisher/v1/features?featureTypes=PUBLISH_POST&featureTypes=SCHEDULE_POST`
 
 **Expected response:**
 
 ```json
 {
   "features": [
-    { "type": "AI_TOOLS", "enabled": true },
     { "type": "PUBLISH_POST", "enabled": true, "quotaInfo": { "limit": 30, "currentUsage": 4, "remainingUsage": 26, "period": "MONTH" } },
     { "type": "SCHEDULE_POST", "enabled": true, "quotaInfo": { "limit": 30, "currentUsage": 4, "remainingUsage": 26, "period": "MONTH" } }
   ],
@@ -98,20 +125,20 @@ One call tells you what the site's plan allows — whether you can generate with
 `quotaInfo` is present only when the feature is metered — when quotas don't apply, `monetizationEnabled` is `false` and each entry carries just `type` and `enabled`. `period` is one of `NO_PERIOD`, `MILLISECOND`, `SECOND`, `MINUTE`, `HOUR`, `DAY`, `WEEK`, `MONTH`, `YEAR` (`NO_PERIOD` means the quota doesn't reset).
 
 **Decision point:**
-- `AI_TOOLS` `enabled: false` → skip AI generation in STEP 3; have the user provide the caption and media themselves.
 - The action you'll use — `PUBLISH_POST` (publish now) or `SCHEDULE_POST` (schedule) — `enabled: false` → the plan doesn't include it; advise upgrading the social media marketing plan.
+- **If `SCHEDULE_POST` is `enabled: false`, drop scheduling from the conversation entirely** — treat "publish now" as the only action. Don't offer a "publish now or schedule?" choice anywhere in the flow, and don't present scheduling while noting it's unavailable. At most mention once that scheduling would need a plan upgrade.
 - `monetizationEnabled: true` and that action's `quotaInfo.remainingUsage` is `0` → quota exhausted; tell the user when it resets (`period`, unless `NO_PERIOD`) or to upgrade.
 - Otherwise → proceed. When `monetizationEnabled` is `false`, quotas aren't enforced; rely on `enabled`.
 
 ---
 
-## STEP 3: Generate the post content with AI (optional)
+## STEP 3: Generate the post content with AI
 
-Pick the approach that fits the request. Only generate if STEP 2 showed `AI_TOOLS` `enabled: true`; otherwise skip this step and have the user provide the content.
+AI generation isn't gated by the plan (no premium check applies), so offer it by default. **THE PROTOCOL at the top of this recipe governs this step**: ask own-or-generated (rule 3), offer idea-or-asset (rule 4), hold the subject gate (rule 5), and route per rule 6. Never hand-write the caption or title; producing the post means calling the API below and presenting *its* output.
 
 ### 3a. Generate a full post — from an idea and/or the site's own assets
 
-Produces ready-to-use, per-channel payloads that drop straight into STEP 5. This is the best default for "create a post about …".
+Produces ready-to-use, per-channel payloads that drop straight into STEP 5. **This is the default** — lead with it for any "create a post" request, offering both the idea-based and asset-based paths.
 
 **API Endpoint:** `POST https://www.wixapis.com/social-publisher/v1/generate-post-data`
 
@@ -169,7 +196,7 @@ Provide `userInput`, `siteAssets`, or both.
 }
 ```
 
-Use the payload for your chosen channel as the content object in STEP 5. Review it with the user before publishing.
+Use the payload for your chosen channel as the content object in STEP 5. Note that when you pass no `media` of your own, `generate-post-data` returns an AI-generated image in `mediaWrapper.media[]` — review the **whole** payload with the user and surface that media, not just the caption (see STEP 6). The generated image's URL may live on a temporary external host rather than `static.wixstatic.com` — treat it like any external image: import it to the Media Manager first (see **Media handling** in STEP 4) and use the imported URL in the post.
 
 ### 3b. Generate only a caption or title
 
@@ -338,7 +365,9 @@ For multiple media, use `mediaWrapper` instead of `imageUrl`/`videoUrl`:
 
 ## STEP 6: Publish now or schedule
 
-**Confirm before publishing.** Publishing immediately is public and can't be undone (you can only delete the post afterward). Show the user the final content and target channel and get explicit confirmation before this call. Scheduling is reversible (reschedule/cancel), so a lighter confirmation is fine there.
+Only offer scheduling if `SCHEDULE_POST` was `enabled: true` in STEP 2 (per that step's decision point); otherwise publish now is the only option.
+
+**Confirm before publishing.** Publishing immediately is public and can't be undone (you can only delete the post afterward). Before this call, show the user the final content — the caption, the target channel, **and the media**: render the image inline if the surface supports it, otherwise post its URL as a clickable link. Never ask them to approve a post whose image they haven't seen. Scheduling is reversible, so a lighter confirmation is fine there, but still surface the media.
 
 **API Endpoint:** `POST https://www.wixapis.com/social-publisher/v1/publish-by-id`
 
@@ -373,8 +402,9 @@ The post appears on the site's Social Media Marketing page in the dashboard. To 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | STEP 1 returns empty `accounts` | Channel not connected | Run STEP 1.5 to connect the channel, or ask the owner to connect it in the dashboard, then retry |
+| `400 USER_NOT_EXIST_FOR_CHANNEL` on List Accounts | The **queried channel** has no connected user (same as "not connected") | Treat as not-connected for that channel only; offer STEP 1.5. Don't conclude the whole site has no connected accounts — the check is per-channel |
+| `428 INELIGIBLE_FOR_FEATURE` on Get Connect Url | Site has hit its plan's cap on **number of connected channels** (e.g. free = 1), not a channel-specific block | Explain the channel-count limit; offer to upgrade, or find the already-connected channel (List Accounts / ask) and offer to post there. Don't suggest connecting a *different* new channel (same cap), don't suggest disconnecting/switching, don't retry the connect flow |
 | `FAILED_PRECONDITION` / `NO_PAGES_FOR_USER` on List Accounts | Connected Facebook/Instagram user has no page with a linked postable account | Ask the owner to grant a Facebook page (with a linked Instagram Business/Creator account) during authorization, then retry |
-| STEP 2 shows `AI_TOOLS` `enabled: false` (or an AI call is rejected) | Plan doesn't include AI tools | Skip AI generation; have the user provide content |
 | Generate Image poll returns `404 GENERATED_IMAGE_NOT_FOUND` | `executionId` invalid or expired | Re-run Generate Image and poll the new `executionId` |
 | STEP 2 shows the publish/schedule feature `enabled: false` or `remainingUsage: 0` | Plan doesn't allow the action, or quota used up | Advise upgrading, or wait for quota reset |
 | `FAILED_PRECONDITION` / `INELIGIBLE_FOR_FEATURE` on publish or schedule | Site's plan doesn't cover publishing/scheduling this post | Check STEP 2 first; advise upgrading the plan |
